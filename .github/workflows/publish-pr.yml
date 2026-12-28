@@ -131,12 +131,14 @@ jobs:
           set -euo pipefail
           BRANCH="publish/${EXT_ID}-${VERSION}"
           gh auth setup-git
+          printf 'Automated registry manifest for %s@%s.\n\nSource issue: #%s\nValidated canonical hash: %s\nManifest: registry/%s.json\n\nHuman review and merge required.\n' "$EXT_ID" "$VERSION" "$ISSUE_NUMBER" "$EXPECTED_HASH" "$EXT_ID" > /tmp/pr_body.txt
           if git ls-remote --heads origin "$BRANCH" | grep -q .; then
             EXISTING_PR=$(gh pr list --repo "$REPO" --head "$BRANCH" --base main --state open --json number --jq '.[0].number // empty')
             if [ -n "$EXISTING_PR" ]; then
               echo "Open PR #$EXISTING_PR already exists for $BRANCH; skipping duplicate."
             else
-              echo "Branch $BRANCH already exists on remote; skipping duplicate push/PR creation."
+              echo "Branch $BRANCH exists without PR (previous run may have failed after push); creating PR from existing branch."
+              gh pr create --repo "$REPO" --title "publish: ${EXT_ID}@${VERSION}" --body-file /tmp/pr_body.txt --base main --head "$BRANCH"
             fi
             exit 0
           fi
@@ -149,5 +151,4 @@ jobs:
           fi
           git commit -m "publish: ${EXT_ID}@${VERSION}"
           git push origin "$BRANCH"
-          printf 'Automated registry manifest for %s@%s.\n\nSource issue: #%s\nValidated canonical hash: %s\nManifest: registry/%s.json\n\nHuman review and merge required.\n' "$EXT_ID" "$VERSION" "$ISSUE_NUMBER" "$EXPECTED_HASH" "$EXT_ID" > /tmp/pr_body.txt
-          gh pr create --title "publish: ${EXT_ID}@${VERSION}" --body-file /tmp/pr_body.txt --base main --head "$BRANCH"
+          gh pr create --repo "$REPO" --title "publish: ${EXT_ID}@${VERSION}" --body-file /tmp/pr_body.txt --base main --head "$BRANCH"
