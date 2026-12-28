@@ -1,0 +1,113 @@
+name: Publish Submission Validation
+
+on:
+  issues:
+    types: [opened, edited, reopened]
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: publish-validate-${{ github.event.issue.number }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    if: startsWith(github.event.issue.title, '[publish]')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout trusted code
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@42375524e23c412d93fb67b49958b491fce71c38  # v5.4.0
+        with:
+          python-version: "3.12"
+
+      - name: Run publish_issue validation
+        id: run
+        env:
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          ISSUE_BODY: ${{ github.event.issue.body }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          ISSUE_UPDATED_AT: ${{ github.event.issue.updated_at }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$ISSUE_BODY" > /tmp/issue_body.txt
+          python -c "import hashlib,sys; sys.stdout.write(hashlib.sha256(open('/tmp/issue_body.txt','rb').read()).hexdigest())" > /tmp/body_hash.txt
+          python scripts/publish_issue.py --title "$ISSUE_TITLE" --body-file /tmp/issue_body.txt > /tmp/result.json
+          cat /tmp/result.json
+
+      - name: Post or update bot comment
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          ISSUE_UPDATED_AT: ${{ github.event.issue.updated_at }}
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json, os, subprocess, sys
+          res = json.load(open("/tmp/result.json"))
+          issue = os.environ["ISSUE_NUMBER"]
+          rev = os.environ["ISSUE_UPDATED_AT"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          # Revision-aware guard: re-fetch current issue; abort if it changed.
+          try:
+              cur = subprocess.check_output(
+                  ["gh","api", f"repos/{repo}/issues/{issue}",
+                   "--jq", "{title:.title, updated_at:.updated_at, body:.body}"],
+                  text=True).strip()
+          except Exception as e:
+              print(f"Failed to re-fetch issue: {e}", file=sys.stderr)
+              sys.exit(1)
+          cur_obj = json.loads(cur)
+          import hashlib
+          initial_hash = open("/tmp/body_hash.txt").read().strip()
+          cur_body = cur_obj.get("body")
+          if cur_body is None:
+              cur_body = ""
+          cur_hash = hashlib.sha256(cur_body.encode("utf-8")).hexdigest()
+          if cur_hash != initial_hash:
+              print("Issue body changed during validation; aborting comment update (stale run).", file=sys.stderr)
+              sys.exit(0)
+          if cur_obj.get("updated_at") != rev:
+              print("Issue updated_at changed during validation; aborting.", file=sys.stderr)
+              sys.exit(0)
+          if cur_obj.get("title") != os.environ["ISSUE_TITLE"]:
+              print("Issue title changed during validation; aborting.", file=sys.stderr)
+              sys.exit(0)
+          lines = []
+          lines.append("## Crest publish validation result")
+          lines.append("")
+          lines.append(f"- **Issue revision:** `{rev}`")
+          lines.append(f"- **Status:** {'VALID' if res['valid'] else 'INVALID'}")
+          lines.append(f"- **Extension ID:** `{res['extension_id']}`")
+          lines.append(f"- **Version:** `{res['version']}`")
+          lines.append(f"- **Raw payload SHA-256:** `{res['raw_payload_sha256']}`")
+          lines.append(f"- **Canonical JSON SHA-256:** `{res['canonical_json_sha256']}`")
+          lines.append("")
+          if res["errors"]:
+              lines.append("### Errors")
+              for e in res["errors"]:
+                  lines.append(f"- {e}")
+              lines.append("")
+          lines.append("_Validation is not approval or publication. A maintainer must review and merge a PR._")
+          body = "\n".join(lines)
+          marker = "<!-- crest-publish-validate -->"
+          full = marker + "\n" + body
+          # find existing bot comment
+          out = subprocess.check_output(
+              ["gh", "api", f"repos/{os.environ['GITHUB_REPOSITORY']}/issues/{issue}/comments",
+               "--jq", "[.[] | select(.body | startswith(\"<!-- crest-publish-validate -->\")) | .id] | .[0]"],
+              text=True).strip()
+          if out and out != "null":
+              subprocess.run(["gh", "api", "-X", "PATCH",
+                              f"repos/{os.environ['GITHUB_REPOSITORY']}/issues/comments/{out}",
+                              "-f", f"body={full}"], check=True)
+          else:
+              subprocess.run(["gh", "issue", "comment", issue, "--body", full], check=True)
+          PY

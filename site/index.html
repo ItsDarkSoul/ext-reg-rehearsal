@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Community extensions for Crest IDE. Listing is not a security audit or endorsement.">
+  <title>Crest Extensions</title>
+  <link rel="stylesheet" href="assets/style.css">
+  <script src="assets/app.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="./">Crest <span>Extensions</span></a>
+      <nav class="nav">
+        <a href="https://github.com/Crest-IDE/Extensions-Registry">Registry source</a>
+        <a href="https://github.com/Crest-IDE/Extensions-Registry/blob/main/CONTRIBUTING.md">Submit an extension</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="intro">
+      <h1>Extensions for Crest IDE</h1>
+      <p>Community-provided <code>.cpm</code> packages, hosted on each developer&rsquo;s GitHub Releases.
+         Listing here is <strong>not</strong> a security audit or official endorsement &mdash;
+         review the requested capabilities before installing anything.</p>
+    </section>
+
+    <section class="controls" aria-label="Search and filter extensions">
+      <input id="search" type="search" placeholder="Search name, ID, description, publisher, or tags&hellip;" autocomplete="off">
+      <div class="control-row">
+        <div id="categories" class="chips" role="group" aria-label="Category"></div>
+        <label class="sort-label">Sort
+          <select id="sort">
+            <option value="updated">Recently updated</option>
+            <option value="name">Name (A&ndash;Z)</option>
+          </select>
+        </label>
+      </div>
+    </section>
+
+    <p id="status" class="status" role="status">Loading extensions&hellip;</p>
+    <section id="grid" class="grid" aria-live="polite"></section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <p>Registry metadata is CC0-1.0. Extensions are provided by their authors under their own licenses.
+         Capability warnings describe requested permissions &mdash; always review them before installing.</p>
+    </div>
+  </footer>
+</body>
+</html>

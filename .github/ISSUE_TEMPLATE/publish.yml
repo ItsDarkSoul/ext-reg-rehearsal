@@ -1,0 +1,52 @@
+name: Crest Extension Publish Submission
+description: Submit a Crest extension registry entry for validation. This is NOT approval or publication.
+title: "[publish] "
+labels: []
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ## Crest Extension Publish Submission
+
+        This form creates a validation request only. It does **not** approve or publish anything.
+
+        Generate the payload with `cpm ext publish` (or `cpm ext package` + draft). Paste the
+        sentinel-wrapped JSON payload exactly. Do not edit the JSON by hand.
+
+        The expected sentinel format is:
+
+        <!-- crest-publish:v1 -->
+        ```json
+        { ... }
+        ```
+        <!-- /crest-publish:v1 -->
+
+  - type: input
+    id: extension_id
+    attributes:
+      label: Extension ID
+      description: e.g. acme.demo-theme
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: e.g. 1.2.3
+    validations:
+      required: true
+  - type: textarea
+    id: payload
+    attributes:
+      label: JSON payload
+      description: Paste the sentinel-wrapped JSON payload here.
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Description (optional)
+      description: Optional free text.
+    validations:
+      required: false

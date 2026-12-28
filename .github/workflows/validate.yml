@@ -1,0 +1,271 @@
+name: Validate
+
+# Security model:
+# - pull_request_target runs THIS workflow from the base branch, so the
+#   validator, schema, tests and builder below are always trusted code.
+# - PR code is checked out only as data (registry/*.json) and is never
+#   executed. The single exception-free rule: extension/PR scripts,
+#   workflows, schemas and site code from a PR are never run.
+# - Least-privilege, read-only token. No secrets are used anywhere.
+# - Fork PRs therefore cannot weaken their own validation. Infra changes
+#   (scripts/, schemas/, workflows/, site/) are rejected in extension PRs
+#   unless a maintainer applies the trusted-infra label AND approves
+#   (CODEOWNERS approval is also required by branch protection).
+
+on:
+  # No path filter: EVERY pull request receives validation, so the
+  # protected-path guard below always runs (F-6).
+  pull_request_target:
+  push:
+    branches: [main]
+    paths:
+      - "registry/**"
+      - "schemas/**"
+      - "scripts/**"
+      - "site/**"
+      - "examples/**"
+      - ".github/workflows/validate.yml"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+    inputs:
+      check_all_packages:
+        description: "Download and verify every listed package (slow)"
+        type: boolean
+        default: false
+      allow_extension_removal:
+        description: "Maintainer takedown only: allow deleting a published extension file"
+        type: boolean
+        default: false
+      allow_metadata_change:
+        description: "Maintainer process only: allow changing frozen identity fields (name/publisher/license/repository/homepage)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: validate-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request_target' }}
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      EVENT_NAME: ${{ github.event_name }}
+      PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+      PUSH_BEFORE_SHA: ${{ github.event.before }}
+      COMMIT_SHA: ${{ github.sha }}
+      REPO_FULL_NAME: ${{ github.repository }}
+      PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+      INPUT_CHECK_ALL: ${{ inputs.check_all_packages }}
+      INPUT_ALLOW_REMOVAL: ${{ inputs.allow_extension_removal }}
+      INPUT_ALLOW_METADATA: ${{ inputs.allow_metadata_change }}
+    steps:
+      - name: Resolve base/head configuration
+        id: config
+        run: |
+          set -euo pipefail
+          base_sha=""
+          trusted_sha=""
+          allow_crest="false"
+          allow_metadata="false"
+          check_mode="changed"
+          case "$EVENT_NAME" in
+            pull_request_target)
+              base_sha="$PR_BASE_SHA"
+              head_sha="$PR_HEAD_SHA"
+              # Trusted code is ALWAYS the base branch here; PR-head code is data only.
+              trusted_sha="$PR_BASE_SHA"
+              if [ "$PR_HEAD_REPO" = "$REPO_FULL_NAME" ]; then
+                allow_crest="true"
+              fi
+              # Deliberate maintainer process for frozen metadata fields:
+              # only a maintainer-applied trusted-infra label enables it.
+              case ",$PR_LABELS," in
+                *",trusted-infra,"*) allow_metadata="true" ;;
+              esac
+              ;;
+            push)
+              head_sha="$COMMIT_SHA"
+              # On push, HEAD is already-merged (or initial-import) code: it is
+              # the trusted validator. The previous commit is checked out
+              # separately, as DATA only, for immutability comparison.
+              trusted_sha="$COMMIT_SHA"
+              allow_crest="true"
+              if [ -n "$PUSH_BEFORE_SHA" ]; then
+                case "$PUSH_BEFORE_SHA" in
+                  *[!0]*) base_sha="$PUSH_BEFORE_SHA" ;;
+                esac
+              fi
+              ;;
+            workflow_dispatch)
+              head_sha="$COMMIT_SHA"
+              trusted_sha="$COMMIT_SHA"
+              allow_crest="true"
+              if [ "$INPUT_CHECK_ALL" = "true" ]; then
+                check_mode="all"
+              fi
+              if [ "$INPUT_ALLOW_METADATA" = "true" ]; then
+                allow_metadata="true"
+              fi
+              ;;
+          esac
+          echo "base_sha=$base_sha" >> "$GITHUB_OUTPUT"
+          echo "trusted_sha=$trusted_sha" >> "$GITHUB_OUTPUT"
+          echo "head_sha=$head_sha" >> "$GITHUB_OUTPUT"
+          echo "allow_crest=$allow_crest" >> "$GITHUB_OUTPUT"
+          echo "allow_metadata=$allow_metadata" >> "$GITHUB_OUTPUT"
+          echo "check_mode=$check_mode" >> "$GITHUB_OUTPUT"
+
+      # Trusted code to EXECUTE: base branch for pull_request_target,
+      # the head commit itself for push/dispatch (already-merged code).
+      # The previous commit is never used as trusted code on push (it may
+      # predate scripts//schemas/ entirely, e.g. the placeholder commit).
+      - name: Check out trusted validator code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: ${{ steps.config.outputs.trusted_sha }}
+          path: trusted
+          fetch-depth: 1
+
+      # Previous-commit registry as DATA only (push events). For PRs the
+      # base registry comes from the trusted checkout above, which is the
+      # same commit.
+      - name: Check out previous registry (data only, push)
+        if: github.event_name == 'push' && steps.config.outputs.base_sha != ''
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: ${{ steps.config.outputs.base_sha }}
+          path: base
+          fetch-depth: 1
+
+      # PR head is checked out as DATA only. Nothing from here is executed.
+      - name: Check out registry content under test (data only)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: ${{ steps.config.outputs.head_sha }}
+          path: work
+          fetch-depth: 0
+
+      # Determine whether the base/previous commit actually has registry/.
+      # The script hard-fails on HEAD mismatch or a non-directory registry/,
+      # so skipping the comparison here only happens for genuinely absent
+      # registries (e.g. placeholder initial commit), never on checkout errors.
+      - name: Resolve base registry directory
+        id: base-registry
+        if: steps.config.outputs.base_sha != ''
+        env:
+          BASE_SHA: ${{ steps.config.outputs.base_sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request_target" ]; then
+            bash trusted/scripts/resolve-base-registry.sh trusted "$BASE_SHA"
+          else
+            bash trusted/scripts/resolve-base-registry.sh base "$BASE_SHA"
+          fi
+
+      - name: Restrict PR changes to registry data and docs
+        if: github.event_name == 'pull_request_target'
+        env:
+          BASE_SHA: ${{ steps.config.outputs.base_sha }}
+          HEAD_SHA: ${{ steps.config.outputs.head_sha }}
+        working-directory: work
+        run: |
+          set -euo pipefail
+          if printf '%s' ",$PR_LABELS," | grep -q ',trusted-infra,'; then
+            echo "::warning::trusted-infra label present: protected-path restriction bypassed (maintainer approval via CODEOWNERS still required)."
+            exit 0
+          fi
+          git diff --name-only "$BASE_SHA" "$HEAD_SHA" > /tmp/changed-files.txt
+          echo "Changed files:"; cat /tmp/changed-files.txt
+          status=0
+          while IFS= read -r file; do
+            [ -n "$file" ] || continue
+            case "$file" in
+              registry/*.json|README.md|CONTRIBUTING.md|SECURITY.md|CODE_OF_CONDUCT.md)
+                # registry/<id>.json only: reject nested paths
+                case "$file" in
+                  registry/*.json)
+                    rest="${file#registry/}"
+                    case "$rest" in
+                      */*) echo "::error::Nested registry path not allowed: $file"; status=1 ;;
+                    esac
+                    ;;
+                esac
+                ;;
+              *)
+                echo "::error::Protected path changed in an extension PR: $file"
+                echo "::error::Extension PRs may only change registry/<id>.json (and docs). Infra changes need a separate maintainer PR."
+                status=1
+                ;;
+            esac
+          done < /tmp/changed-files.txt
+          exit "$status"
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Install validator dependency
+        run: |
+          python -m pip install --disable-pip-version-check "jsonschema==4.26.0" "rfc3339-validator==0.1.4"
+
+      - name: Run validator unit tests (trusted code, synthetic fixtures only)
+        run: |
+          python trusted/scripts/test_validate.py
+
+      - name: Validate registry and changed packages
+        env:
+          HAS_BASE_REGISTRY: ${{ steps.base-registry.outputs.has_base_registry }}
+          BASE_REGISTRY_DIR: ${{ steps.base-registry.outputs.base_registry_dir }}
+          ALLOW_CREST: ${{ steps.config.outputs.allow_crest }}
+          ALLOW_METADATA: ${{ steps.config.outputs.allow_metadata }}
+          CHECK_MODE: ${{ steps.config.outputs.check_mode }}
+        run: |
+          set -euo pipefail
+          args=(
+            trusted/scripts/validate.py
+            --registry-dir work/registry
+            --schema trusted/schemas/extension.schema.json
+            --check-packages "$CHECK_MODE"
+            --timeout 30
+          )
+          if [ "$HAS_BASE_REGISTRY" = "true" ]; then
+            args+=(--base-registry-dir "$BASE_REGISTRY_DIR")
+          fi
+          if [ "$ALLOW_CREST" = "true" ]; then
+            args+=(--allow-crest-namespace)
+          fi
+          if [ "$ALLOW_METADATA" = "true" ]; then
+            args+=(--allow-metadata-change)
+          fi
+          if [ "${INPUT_ALLOW_REMOVAL:-false}" = "true" ]; then
+            args+=(--allow-extension-removal)
+          fi
+          python "${args[@]}"
+
+      - name: Build PR preview artifact (no deployment)
+        if: github.event_name == 'pull_request_target'
+        run: |
+          set -euo pipefail
+          python trusted/scripts/build_registry.py \
+            --registry-dir work/registry \
+            --site-dir trusted/site \
+            --out-dir dist-preview
+
+      - name: Upload PR preview artifact
+        if: github.event_name == 'pull_request_target'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: registry-preview-${{ github.event.pull_request.number }}
+          path: dist-preview
+          if-no-files-found: error
+          retention-days: 7

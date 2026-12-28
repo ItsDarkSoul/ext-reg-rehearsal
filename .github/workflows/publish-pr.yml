@@ -1,0 +1,139 @@
+name: Publish Submission PR
+
+on:
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: "GitHub Issue number of the publish submission"
+        required: true
+        type: number
+      expected_canonical_hash:
+        description: "Canonical JSON SHA-256 from the validated submission"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  authorize:
+    runs-on: ubuntu-latest
+    outputs:
+      allowed: ${{ steps.check.outputs.allowed }}
+    steps:
+      - name: Check dispatcher permission
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          perm=$(gh api "repos/$REPO/collaborators/$ACTOR/permission" --jq '.permission' 2>/dev/null || echo "none")
+          echo "actor=$ACTOR permission=$perm"
+          if [ "$perm" = "admin" ] || [ "$perm" = "maintain" ]; then
+            echo "allowed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "allowed=false" >> "$GITHUB_OUTPUT"
+            echo "Dispatcher not authorized: $perm" >&2
+            exit 1
+          fi
+
+  publish:
+    needs: authorize
+    if: needs.authorize.outputs.allowed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: read
+    steps:
+      - name: Checkout trusted code
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@42375524e23c412d93fb67b49958b491fce71c38  # v5.4.0
+        with:
+          python-version: "3.12"
+
+      - name: Fetch and validate submission
+        id: validate
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_NUMBER: ${{ inputs.issue_number }}
+          EXPECTED_HASH: ${{ inputs.expected_canonical_hash }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$REPO/issues/$ISSUE_NUMBER" --jq '{title:.title, body:.body, updated_at:.updated_at}' > /tmp/issue.json
+          python - <<'PY'
+          import json, hashlib, subprocess, sys, os
+          issue = json.load(open("/tmp/issue.json"))
+          title = issue.get("title") or ""
+          body = issue.get("body") or ""
+          if not title.startswith("[publish]"):
+              print("Invalid title prefix", file=sys.stderr); sys.exit(1)
+          open("/tmp/issue_body.txt","w").write(body)
+          # run parser
+          import subprocess as sp
+          r = sp.run(["python","scripts/publish_issue.py","--title",title,"--body-file","/tmp/issue_body.txt"],
+                     capture_output=True, text=True)
+          print(r.stdout)
+          if r.returncode != 0:
+              print(r.stderr, file=sys.stderr); sys.exit(1)
+          result = json.loads(r.stdout)
+          if not result["valid"]:
+              print("Validation failed", file=sys.stderr); sys.exit(1)
+          if result["canonical_json_sha256"] != os.environ["EXPECTED_HASH"]:
+              print("Canonical hash mismatch", file=sys.stderr); sys.exit(1)
+          # write payload to file for apply step
+          # re-extract via parser module
+          sys.path.insert(0, "scripts")
+          import publish_issue as pi
+          payload, errs = pi.extract_payload(body)
+          if errs:
+              print("\n".join(errs), file=sys.stderr); sys.exit(1)
+          parsed, perrs, raw, canon = pi.parse_payload(payload)
+          if perrs or not isinstance(parsed, dict):
+              print("\n".join(perrs), file=sys.stderr); sys.exit(1)
+          json.dump(parsed, open("/tmp/payload.json","w"))
+          print("EXT_ID=" + str(parsed.get("id")))
+          print("VERSION=" + str((parsed.get("versions") or [{}])[0].get("version")))
+          PY
+          EXT_ID=$(python -c "import json;print(json.load(open('/tmp/payload.json'))['id'])")
+          VERSION=$(python -c "import json;print(json.load(open('/tmp/payload.json'))['versions'][0]['version'])")
+          echo "ext_id=$EXT_ID" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Apply submission
+        id: apply
+        run: |
+          set -euo pipefail
+          python scripts/apply_submission.py --payload /tmp/payload.json --registry-dir registry > /tmp/apply_result.json
+          cat /tmp/apply_result.json
+          python -c "import json,sys; d=json.load(open('/tmp/apply_result.json')); sys.exit(0 if d['valid'] else 1)"
+
+      - name: Create branch and PR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EXT_ID: ${{ steps.validate.outputs.ext_id }}
+          VERSION: ${{ steps.validate.outputs.version }}
+          ISSUE_NUMBER: ${{ inputs.issue_number }}
+          EXPECTED_HASH: ${{ inputs.expected_canonical_hash }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          BRANCH="publish/${EXT_ID}-${VERSION}"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git add "registry/${EXT_ID}.json"
+          if git diff --cached --quiet; then
+            echo "No changes to commit"; exit 0
+          fi
+          git commit -m "publish: ${EXT_ID}@${VERSION}"
+          git push origin "$BRANCH"
+          printf 'Automated registry manifest for %s@%s.\n\nSource issue: #%s\nValidated canonical hash: %s\nManifest: registry/%s.json\n\nHuman review and merge required.\n' "$EXT_ID" "$VERSION" "$ISSUE_NUMBER" "$EXPECTED_HASH" "$EXT_ID" > /tmp/pr_body.txt
+          gh pr create --title "publish: ${EXT_ID}@${VERSION}" --body-file /tmp/pr_body.txt --base main --head "$BRANCH"

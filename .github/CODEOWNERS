@@ -1,0 +1,7 @@
+# Every change requires maintainer review (branch protection additionally
+# requires 1 approval + green CI before merge).
+# NOTE: replace @Crest-IDE/owners with a dedicated maintainers team
+# (e.g. @Crest-IDE/registry-maintainers) once that team exists.
+# Required-review enforcement additionally needs the branch ruleset in
+# CONTRIBUTING.md ("Repository protection") - CODEOWNERS alone is advisory.
+* @Crest-IDE/owners
