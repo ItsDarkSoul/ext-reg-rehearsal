@@ -1,0 +1,32 @@
+{
+  "registrySchemaVersion": 1,
+  "id": "acme.rehearse",
+  "name": "Rehearse",
+  "publisher": "acme",
+  "description": "rehearsal test v2",
+  "category": "extension",
+  "tags": [
+    "hello"
+  ],
+  "license": "MIT",
+  "repository": "https://github.com/acme/rehearse",
+  "homepage": null,
+  "yanked": false,
+  "versions": [
+    {
+      "version": "1.0.0",
+      "publishedAt": "2026-01-01T00:00:00Z",
+      "downloadUrl": "https://github.com/acme/rehearse/releases/download/v1.0.0/acme.rehearse-1.0.0.cpm",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "sizeBytes": 10,
+      "manifestSchemaVersion": 1,
+      "capabilities": [
+        "commands"
+      ],
+      "minCrestVersion": "0.2.0",
+      "maxCrestVersion": null,
+      "changelogUrl": "https://github.com/acme/rehearse/releases/tag/v1.0.0",
+      "yanked": false
+    }
+  ]
+}
