@@ -40,6 +40,16 @@ class PublishPrWorkflowTests(unittest.TestCase):
             if "uses:" in line:
                 self.assertRegex(line, r"@[0-9a-f]{40}")
 
+    def test_validator_dependencies_installed(self):
+        self.assertIn('"jsonschema==4.26.0"', self.wf)
+        self.assertIn('"rfc3339-validator==0.1.4"', self.wf)
+
+    def test_git_push_auth_setup(self):
+        self.assertIn("gh auth setup-git", self.wf)
+
+    def test_existing_branch_guard(self):
+        self.assertIn("git ls-remote --heads origin", self.wf)
+
     def test_no_direct_main_push(self):
         self.assertNotIn("git push origin main", self.wf)
         self.assertNotIn("git push origin HEAD:main", self.wf)

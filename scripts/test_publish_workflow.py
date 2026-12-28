@@ -65,6 +65,14 @@ class WorkflowStaticTests(unittest.TestCase):
         self.assertIn("cur_hash != initial_hash", self.wf)
         self.assertIn("hashlib.sha256", self.wf)
 
+    def test_validator_dependencies_installed(self):
+        self.assertIn('"jsonschema==4.26.0"', self.wf)
+        self.assertIn('"rfc3339-validator==0.1.4"', self.wf)
+
+    def test_invalid_result_still_comments(self):
+        self.assertIn('> /tmp/result.json || true', self.wf)
+        self.assertIn('python -m json.tool /tmp/result.json', self.wf)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
